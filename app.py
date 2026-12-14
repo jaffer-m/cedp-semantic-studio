@@ -192,8 +192,8 @@ def _build_excel(full_name: str, columns: list[dict], suggestions: dict, table_d
         value=f"Table Overview: {table_description or '(not generated)'}")
     td_cell.fill = PatternFill("solid", fgColor="E8F0FE")
     td_cell.font = Font(italic=True, color="1A237E", size=10)
-    td_cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
-    ws.row_dimensions[2].height = 30
+    td_cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+    ws.row_dimensions[2].height = 120
 
     # Header row (row 3)
     for col_idx, header in enumerate(_HEADERS, 1):
@@ -479,7 +479,8 @@ def _init_state():
         "current_user": "",
         "db_host": config.DEFAULT_HOST,
         "db_token": config.DEFAULT_TOKEN,
-        "db_endpoint": config.SERVING_ENDPOINT,
+        "anthropic_api_key": config.ANTHROPIC_API_KEY,
+        "anthropic_model": "claude-sonnet-4-6",
         # Browse
         "catalogs": [], "schemas": [], "tables": [], "columns": [],
         "selected_catalog": None, "selected_schema": None, "selected_table": None,
@@ -563,10 +564,26 @@ with st.sidebar:
             placeholder="dapi…",
         )
         st.text_input(
-            "Model Endpoint",
-            key="db_endpoint",
-            placeholder="databricks-meta-llama-3-3-70b-instruct",
-            help="The serving endpoint name in this workspace. Differs between stage and prod.",
+            "Anthropic API Key",
+            key="anthropic_api_key",
+            type="password",
+            placeholder="sk-ant-…",
+            help="When set, Claude is used for AI generation.",
+        )
+        st.selectbox(
+            "Model",
+            key="anthropic_model",
+            options=[
+                "claude-sonnet-4-6",
+                "claude-opus-4-8",
+                "claude-haiku-4-5-20251001",
+            ],
+            format_func=lambda m: {
+                "claude-opus-4-8": "Opus 4.8 — highest quality",
+                "claude-sonnet-4-6": "Sonnet 4.6 — fast & accurate (recommended)",
+                "claude-haiku-4-5-20251001": "Haiku 4.5 — fastest, lowest cost",
+            }.get(m, m),
+            help="Model used for both table and column description generation.",
         )
         if st.button(
             "Connect",
@@ -661,18 +678,33 @@ with st.sidebar:
         else not st.session_state.ui_tables_multi
     )
 
-    if st.button("⚡ Generate & Humanize",
-            disabled=gen_disabled,
-            use_container_width=True, type="primary"):
-        ws = st.session_state.db_client._ws
-        endpoint = st.session_state.db_endpoint.strip() or config.SERVING_ENDPOINT
+    anthropic_key = st.session_state.get("anthropic_api_key", "").strip()
+    anthropic_model = st.session_state.get("anthropic_model", "claude-sonnet-4-6")
+    can_generate = bool(anthropic_key)
+    btn_label = "⚡ Generate & Humanize" if can_generate else "✨ Humanize Existing"
+
+    if st.button(btn_label, disabled=gen_disabled,
+                 use_container_width=True, type="primary"):
+
+        def _generate_table_desc(full_name, cols, current_comment):
+            if can_generate:
+                return ai_gen.generate_table_description_anthropic(
+                    anthropic_key, full_name, cols, current_comment, anthropic_model
+                )
+            return current_comment or ""
 
         if gen_scope == "Table + Columns":
             tbl = st.session_state.table_meta
             cols = st.session_state.columns
+
             with st.spinner("Generating descriptions…"):
                 try:
-                    raw = ai_gen.generate_column_descriptions(ws, tbl["full_name"], cols, endpoint)
+                    if can_generate:
+                        raw = ai_gen.generate_column_descriptions_anthropic(
+                            anthropic_key, tbl["full_name"], cols, anthropic_model
+                        )
+                    else:
+                        raw = {c["name"]: c["current_comment"] for c in cols}
                 except Exception as e:
                     st.session_state.gen_error = str(e)
                     st.rerun()
@@ -684,12 +716,10 @@ with st.sidebar:
                 val = humanized.get(c["name"], c["current_comment"])
                 st.session_state.suggestions[c["name"]] = val
                 st.session_state[f"text_{c['name']}"] = val
+
             with st.spinner("Generating table overview…"):
                 try:
-                    raw_td = ai_gen.generate_table_description(
-                        ws, tbl["full_name"], cols, tbl.get("comment", ""), endpoint
-                    )
-                    td = hz.humanize(raw_td)
+                    td = _generate_table_desc(tbl["full_name"], cols, tbl.get("comment", ""))
                 except Exception:
                     td = st.session_state.table_description
             st.session_state.table_description = td
@@ -706,10 +736,7 @@ with st.sidebar:
                 full_name = tbl_meta["full_name"]
                 with st.spinner(f"Generating overview for {name}…"):
                     try:
-                        raw_td = ai_gen.generate_table_description(
-                            ws, full_name, [], tbl_meta.get("comment", ""), endpoint
-                        )
-                        td = hz.humanize(raw_td)
+                        td = _generate_table_desc(full_name, [], tbl_meta.get("comment", ""))
                         st.session_state.table_descriptions[full_name] = td
                         st.session_state[f"text_tabledesc_{full_name}"] = td
                     except Exception as e:
@@ -853,7 +880,7 @@ if gen_scope == "Table only":
         val = row_left.text_area(
             f"tabledesc_{full_name}",
             value=st.session_state.table_descriptions.get(full_name, tbl_meta.get("comment", "")),
-            height=80,
+            height=320,
             label_visibility="collapsed",
             key=f"text_tabledesc_{full_name}",
             placeholder="Click ⚡ Generate & Humanize to produce an AI overview, or type one manually.",
@@ -861,12 +888,7 @@ if gen_scope == "Table only":
         st.session_state.table_descriptions[full_name] = val
         export_map[full_name] = val
         with row_right:
-            st.markdown("<div style='padding-top:4px'></div>", unsafe_allow_html=True)
-            if st.button("✨", key=f"hz_tabledesc_{full_name}", help=f"Re-humanize {full_name}"):
-                humanized_val = hz.humanize(val)
-                st.session_state.table_descriptions[full_name] = humanized_val
-                st.session_state[f"text_tabledesc_{full_name}"] = humanized_val
-                st.rerun()
+            st.markdown("&nbsp;", unsafe_allow_html=True)
 
         st.markdown("<div class='divider'></div>", unsafe_allow_html=True)
 
@@ -951,23 +973,15 @@ st.markdown(
 
 # ── Table overview ────────────────────────────────────────────────────────
 st.markdown("<div class='overview-label'>Table Overview</div>", unsafe_allow_html=True)
-td_left, td_right = st.columns([6, 1])
-table_desc = td_left.text_area(
+table_desc = st.text_area(
     "table_overview",
     value=st.session_state.table_description or tbl.get("comment", ""),
-    height=80,
+    height=320,
     label_visibility="collapsed",
     key="text_table_desc",
     placeholder="Click ⚡ Generate & Humanize to produce an AI overview, or type one manually.",
 )
 st.session_state.table_description = table_desc
-with td_right:
-    st.markdown("<div style='padding-top:4px'></div>", unsafe_allow_html=True)
-    if st.button("✨", key="hz_table_desc", help="Re-humanize table description"):
-        humanized_td = hz.humanize(table_desc)
-        st.session_state.table_description = humanized_td
-        st.session_state["text_table_desc"] = humanized_td
-        st.rerun()
 if tbl.get("comment"):
     st.caption(f"Current in Databricks: {tbl['comment']}")
 

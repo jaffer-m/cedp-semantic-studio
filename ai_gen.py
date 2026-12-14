@@ -1,24 +1,20 @@
-"""AI generation of column descriptions via Databricks Foundation Model APIs.
+"""AI generation of table and column descriptions via Anthropic Claude.
 
-Uses the Databricks SDK serving endpoint query — no separate API key, host,
-or model name configuration needed. Auth comes from ~/.databrickscfg.
-
-Columns are processed in batches of BATCH_SIZE to stay within the endpoint's
-output token limit (empirically ~2500 tokens per call).
+Columns are processed in batches of BATCH_SIZE. Batches that return invalid JSON
+are automatically split in half and retried.
 """
 
 import json
 import logging
 import re
 
-from databricks.sdk import WorkspaceClient
-from databricks.sdk.service.serving import ChatMessage, ChatMessageRole
+import anthropic as _anthropic
 
 import config
 
 logger = logging.getLogger(__name__)
 
-BATCH_SIZE = 15  # columns per API call — conservative default; auto-halves on truncation
+BATCH_SIZE = 15  # columns per API call — auto-halves on truncation
 
 _SYSTEM_PROMPT = """You are a data catalog documentation expert for a clickstream and
 digital behavioral analytics team. The data captures how customers interact with digital
@@ -55,8 +51,13 @@ Output format:
 }"""
 
 
-def _call_llm(ws: WorkspaceClient, full_name: str, columns: list[dict], endpoint: str) -> dict[str, str]:
-    """Single API call for a batch of columns. Returns {col_name: description}."""
+# ── Anthropic Claude generation ───────────────────────────────────────────
+
+_ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-4-6"
+
+
+def _call_anthropic(api_key: str, full_name: str, columns: list[dict], model: str = _ANTHROPIC_DEFAULT_MODEL) -> dict[str, str]:
+    """Single Anthropic API call for a batch of columns. Returns {col_name: description}."""
     col_lines = "\n".join(
         f"  - {c['name']} ({c['type']})"
         + (f": currently '{c['current_comment']}'" if c.get("current_comment") else "")
@@ -68,17 +69,19 @@ def _call_llm(ws: WorkspaceClient, full_name: str, columns: list[dict], endpoint
         f"Return JSON with column_descriptions for every column listed above."
     )
 
-    response = ws.serving_endpoints.query(
-        name=endpoint,
-        messages=[
-            ChatMessage(role=ChatMessageRole.SYSTEM, content=_SYSTEM_PROMPT),
-            ChatMessage(role=ChatMessageRole.USER, content=user_msg),
-        ],
-        temperature=0.2,
-        max_tokens=4096,
+    client = _anthropic.Anthropic(
+        api_key=api_key,
+        **({"base_url": config.ANTHROPIC_BASE_URL} if config.ANTHROPIC_BASE_URL else {}),
     )
+    with client.messages.stream(
+        model=model,
+        max_tokens=4096,
+        temperature=0.2,
+        system=_SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": user_msg}],
+    ) as stream:
+        content = stream.get_final_message().content[0].text.strip()
 
-    content = response.choices[0].message.content.strip()
     if content.startswith("```"):
         content = re.sub(r'^```[a-z]*\n?', '', content)
         content = re.sub(r'\n?```$', '', content)
@@ -87,65 +90,95 @@ def _call_llm(ws: WorkspaceClient, full_name: str, columns: list[dict], endpoint
         parsed = json.loads(content)
         return parsed.get("column_descriptions", {})
     except json.JSONDecodeError as e:
-        logger.error("LLM returned non-JSON for batch ending at %s: %s",
+        logger.error("Anthropic returned non-JSON for batch ending at %s: %s",
                      columns[-1]["name"], content[:300])
         raise RuntimeError(
-            f"LLM response was not valid JSON (batch ending at '{columns[-1]['name']}'): {e}"
+            f"Anthropic response was not valid JSON (batch ending at '{columns[-1]['name']}'): {e}"
         ) from e
 
 
-def _call_llm_resilient(ws: WorkspaceClient, full_name: str, columns: list[dict], endpoint: str) -> dict[str, str]:
-    """Call the LLM for a batch; if JSON is truncated, split in half and retry."""
+def _call_anthropic_resilient(api_key: str, full_name: str, columns: list[dict], model: str = _ANTHROPIC_DEFAULT_MODEL) -> dict[str, str]:
+    """Call Anthropic for a batch; if JSON is truncated, split in half and retry."""
     try:
-        return _call_llm(ws, full_name, columns, endpoint)
+        return _call_anthropic(api_key, full_name, columns, model)
     except RuntimeError:
         if len(columns) <= 1:
-            raise  # can't split further — surface the error
+            raise
         mid = len(columns) // 2
-        left = _call_llm_resilient(ws, full_name, columns[:mid], endpoint)
-        right = _call_llm_resilient(ws, full_name, columns[mid:], endpoint)
+        left = _call_anthropic_resilient(api_key, full_name, columns[:mid], model)
+        right = _call_anthropic_resilient(api_key, full_name, columns[mid:], model)
         return {**left, **right}
 
 
-def generate_table_description(
-    ws: WorkspaceClient,
+def generate_table_description_anthropic(
+    api_key: str,
     full_name: str,
     columns: list[dict],
     current_comment: str = "",
-    endpoint: str = "",
+    model: str = _ANTHROPIC_DEFAULT_MODEL,
 ) -> str:
-    """Generate a 2–3 sentence business overview for the table. Returns plain text."""
-    col_names = ", ".join(c["name"] for c in columns[:30])
+    """Generate structured table documentation via Anthropic Claude."""
+    parts_ctx = full_name.split(".")
+    schema_ctx = ".".join(parts_ctx[:-1]) if len(parts_ctx) > 1 else ""
+
+    col_section = ""
+    if columns:
+        col_lines = "\n".join(
+            f"  - {c['name']} ({c['type']})"
+            + (f": currently '{c['current_comment']}'" if c.get("current_comment") else "")
+            for c in columns[:50]
+        )
+        col_section = f"Columns available:\n{col_lines}\n\n"
+
+    existing_section = f"Existing description: {current_comment}\n\n" if current_comment else ""
+
+    columns_format_block = (
+        "COLUMNS:\n\n"
+        "- <column_name> (<data_type>): <plain-language description>\n"
+        "(one line per column)\n\n"
+    ) if columns else ""
+
     user_msg = (
-        f"Write a concise 2-3 sentence business description for the table `{full_name}`.\n\n"
-        f"Column names (sample): {col_names}\n"
-        + (f"Existing description: {current_comment}\n" if current_comment else "")
-        + "\nDescribe what the table contains, its grain, and its primary use. "
-        "Be specific to clickstream and digital behavioral analytics. "
-        "Return only the description text — no JSON, no bullet points, no formatting."
+        f"Write structured documentation for the Unity Catalog table `{full_name}`.\n\n"
+        f"{col_section}"
+        f"{existing_section}"
+        f"When referencing related tables in JOIN KEYS, use schema-qualified names "
+        f"(e.g. `{schema_ctx}.other_table`) where possible.\n\n"
+        "Return the documentation in EXACTLY this format — no extra text, no markdown fences:\n\n"
+        "<2–3 sentence plain language overview of what the table contains and its role in the data model>\n\n"
+        "GRAIN: <what one row represents and the primary key>\n\n"
+        "PURPOSE: <intended use cases and how this table fits into the broader data model>\n\n"
+        "JOIN KEYS:\n\n"
+        "- <table.column_name> → <schema.table.column_name> (<plain-language relationship label>)\n"
+        "(one per line; write 'None identified from available metadata.' if no joins are evident)\n\n"
+        f"{columns_format_block}"
+        "EXAMPLE QUERY PATTERN:\n\n"
+        "<Representative SQL snippet showing a typical way to use this table>"
     )
-    response = ws.serving_endpoints.query(
-        name=endpoint or config.SERVING_ENDPOINT,
-        messages=[
-            ChatMessage(role=ChatMessageRole.SYSTEM, content=_SYSTEM_PROMPT),
-            ChatMessage(role=ChatMessageRole.USER, content=user_msg),
-        ],
+
+    client = _anthropic.Anthropic(
+        api_key=api_key,
+        **({"base_url": config.ANTHROPIC_BASE_URL} if config.ANTHROPIC_BASE_URL else {}),
+    )
+    with client.messages.stream(
+        model=model,
+        max_tokens=2000,
         temperature=0.2,
-        max_tokens=300,
-    )
-    return response.choices[0].message.content.strip()
+        system=_SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": user_msg}],
+    ) as stream:
+        return stream.get_final_message().content[0].text.strip()
 
 
-def generate_column_descriptions(
-    ws: WorkspaceClient,
+def generate_column_descriptions_anthropic(
+    api_key: str,
     full_name: str,
     columns: list[dict],
-    endpoint: str = "",
+    model: str = _ANTHROPIC_DEFAULT_MODEL,
 ) -> dict[str, str]:
-    """Generate descriptions for all columns, batching to stay within token limits."""
-    ep = endpoint or config.SERVING_ENDPOINT
+    """Generate descriptions for all columns via Anthropic, batching to stay within token limits."""
     results: dict[str, str] = {}
     batches = [columns[i:i + BATCH_SIZE] for i in range(0, len(columns), BATCH_SIZE)]
     for batch in batches:
-        results.update(_call_llm_resilient(ws, full_name, batch, ep))
+        results.update(_call_anthropic_resilient(api_key, full_name, batch, model))
     return results
