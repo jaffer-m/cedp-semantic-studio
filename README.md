@@ -15,30 +15,37 @@ Connect → Browse → Generate → Review → Export → Apply in Databricks
 ### 1. Connect
 Enter your Databricks workspace URL and personal access token in the **☁️ Databricks Connection** sidebar panel. The app stores credentials in the session only — nothing is written to disk.
 
-If you have a `.env` file with `DATABRICKS_HOST` and `DATABRICKS_TOKEN`, those values pre-fill the form automatically.
+Paste your **Anthropic API Key** in the same panel to enable AI generation. The app auto-loads the key and proxy URL from `~/.claude/settings.json` if present, so no extra configuration is needed in most setups.
 
-> **Using a different workspace (e.g. prod vs stage)?**  
-> The **Model Endpoint** field in the Connect form lets you override the serving endpoint name per workspace without changing any config files. If your prod workspace uses a different model deployment, type its name there before connecting.
+If you have a `.env` file with `DATABRICKS_HOST` and `DATABRICKS_TOKEN`, those values pre-fill the form automatically.
 
 ### 2. Browse
 Select a **Catalog → Schema → Table** from the cascading dropdowns. The app uses the Unity Catalog REST API to list objects you have access to — tables or schemas you cannot see are silently skipped.
 
 ### 3. Generate & Humanize
 Click **⚡ Generate & Humanize** in the sidebar. The app:
-- Generates a **table-level overview** (2–3 sentence business description of what the table contains, its grain, and primary use)
+- Generates a **table-level overview** in a structured multi-section format (Description, Grain, Purpose, Join Keys, Columns, Example Query Pattern)
 - Generates **column descriptions** tailored to clickstream / digital behavioral analytics data
 - Runs a rule-based post-processor (`humanize.py`) to remove AI-sounding language — no extra API call
 
-Columns are batched in groups of 15 to stay within the model's output token limit. Large tables automatically split failing batches further.
+Columns are batched in groups of 15 to stay within token limits. Large tables automatically split failing batches further.
+
+You can choose between three Claude models in the sidebar:
+
+| Model | Best for |
+|---|---|
+| **Sonnet 4.6** (default) | Fast, accurate business descriptions |
+| **Opus 4.8** | Highest quality, more detail |
+| **Haiku 4.5** | Fastest, lowest cost — good for large batches |
 
 ### 4. Review and Edit
 Descriptions appear in an editable grid. You can:
 - Edit the **table overview** text area at the top
 - Edit any column description directly in its text area
-- Click **✨** on the table overview or any row to re-humanize that text after manual edits
+- Click **✨** on any row to re-humanize that text after manual edits
 
 #### Team review via Excel
-1. Click **Download Review File (.xlsx)** — exports a spreadsheet with the table overview (row 2) and all proposed column descriptions
+1. Click **Download Review File (.xlsx)** — exports a spreadsheet with the table overview and all proposed column descriptions
 2. Share with stakeholders — reviewers fill in the yellow `reviewer_approved` (Yes/No) and `reviewer_notes` columns
 3. Upload the completed file using **Import Reviewed File** — approved descriptions load back into the grid
 
@@ -90,21 +97,22 @@ source .venv/bin/activate     # Mac / Linux
 pip install -r requirements.txt
 ```
 
-### 3. Configure credentials (optional)
+### 3. Configure credentials
 
-Copy the example config to pre-fill the Connect form:
+Copy the example config and fill in your values:
 
 ```
 copy .env.example .env        # Windows
 cp .env.example .env          # Mac / Linux
 ```
 
-| Variable | Required | Where to find it |
+| Variable | Required | Description |
 |---|---|---|
-| `DATABRICKS_WAREHOUSE_ID` | Yes | Databricks UI → SQL Warehouses → your warehouse → Connection details → last segment of HTTP path |
-| `DATABRICKS_HOST` | No | Your workspace URL — e.g. `https://adb-1234567890.azuredatabricks.net` (can also be typed in the UI) |
-| `DATABRICKS_TOKEN` | No | Databricks UI → avatar → Settings → Developer → Access tokens → Generate new token (can also be typed in the UI) |
-| `DATABRICKS_SERVING_ENDPOINT` | No | Override the model endpoint name if your workspace uses a different deployment. Defaults to `databricks-meta-llama-3-3-70b-instruct` |
+| `DATABRICKS_WAREHOUSE_ID` | Yes | Last segment of the SQL warehouse HTTP path in Databricks UI → SQL Warehouses → Connection details |
+| `DATABRICKS_HOST` | No | Workspace URL — e.g. `https://adb-1234567890.azuredatabricks.net` (can also be typed in the UI) |
+| `DATABRICKS_TOKEN` | No | Databricks personal access token (can also be typed in the UI) |
+| `ANTHROPIC_API_KEY` | No | Anthropic API key — auto-loaded from `~/.claude/settings.json` if Claude Code is configured |
+| `ANTHROPIC_BASE_URL` | No | Corporate proxy URL — auto-loaded from `~/.claude/settings.json` if present |
 
 ### 4. Run the app
 
@@ -120,36 +128,6 @@ Press **Ctrl+C** in the terminal, or click **⏹ Stop Server** at the bottom of 
 
 ---
 
-## Multi-workspace usage (stage vs prod)
-
-The model endpoint name often differs between workspaces. To find the correct name in any workspace, run in a Databricks notebook:
-
-```python
-display(spark.sql("SHOW ENDPOINTS"))
-```
-
-Or check **Machine Learning → Serving** in the Databricks UI. Then either:
-- Type the endpoint name into the **Model Endpoint** field in the Connect form, or
-- Set `DATABRICKS_SERVING_ENDPOINT=<name>` in the `.env` file for that environment
-
----
-
-## Team sharing
-
-Each team member follows the same setup steps and uses their own personal access token — this ensures the app respects individual Unity Catalog permissions. People only see catalogs, schemas, and tables they have access to.
-
----
-
-## Why Databricks Foundation Model APIs instead of an Anthropic key
-
-The app calls the LLM through the Databricks serving endpoint rather than an external API for three reasons:
-
-1. **No separate key to manage** — the same personal access token used to browse the catalog also authenticates LLM calls. There is nothing extra to generate, rotate, or share with the team.
-2. **Data stays inside the workspace** — prompts and column metadata never leave your Databricks environment. Using an external API would send table and column names to a third-party endpoint, which may conflict with data governance or security policies.
-3. **No additional cost centre** — Foundation Model API usage is billed through your existing Databricks contract, not a separate AI vendor account.
-
----
-
 ## How humanize works
 
 After AI generation, `humanize.py` cleans up descriptions with a rule-based post-processor (no extra LLM call):
@@ -158,7 +136,7 @@ After AI generation, `humanize.py` cleans up descriptions with a rule-based post
 - Removes filler phrases (`It is worth noting that…`, `highlighting its significance`)
 - Fixes unnatural constructions (`serves as` → `is`, `showcasing` → `showing`)
 
-Click **✨** on the table overview or any column row to re-run humanize after a manual edit.
+Click **✨** on any column row to re-run humanize after a manual edit.
 
 ---
 
@@ -171,3 +149,9 @@ Click **✨** on the table overview or any column row to re-run humanize after a
 | `SELECT` on the table | Reading column metadata |
 
 Write access (`MODIFY`) is not required — descriptions are applied manually via the exported PySpark script, using whichever account runs the notebook.
+
+---
+
+## Team sharing
+
+Each team member follows the same setup steps and uses their own personal access token — this ensures the app respects individual Unity Catalog permissions. People only see catalogs, schemas, and tables they have access to.
