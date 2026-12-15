@@ -879,12 +879,14 @@ if gen_scope == "Table only":
             st.caption(f"Current in Databricks: {tbl_meta['comment']}")
 
         row_left, row_right = st.columns([6, 1])
+        _td_key = f"text_tabledesc_{full_name}"
+        if _td_key not in st.session_state:
+            st.session_state[_td_key] = st.session_state.table_descriptions.get(full_name, tbl_meta.get("comment", ""))
         val = row_left.text_area(
             f"tabledesc_{full_name}",
-            value=st.session_state.table_descriptions.get(full_name, tbl_meta.get("comment", "")),
             height=320,
             label_visibility="collapsed",
-            key=f"text_tabledesc_{full_name}",
+            key=_td_key,
             placeholder="Click ⚡ Generate & Humanize to produce an AI overview, or type one manually.",
         )
         st.session_state.table_descriptions[full_name] = val
@@ -1082,10 +1084,12 @@ for col in cols:
         unsafe_allow_html=True,
     )
 
+    _col_key = f"text_{name}"
+    if _col_key not in st.session_state:
+        st.session_state[_col_key] = st.session_state.suggestions.get(name, col["current_comment"])
     new_text = c4.text_area(
         label=f"suggestion_{name}",
-        value=st.session_state.suggestions.get(name, col["current_comment"]),
-        height=90, label_visibility="collapsed", key=f"text_{name}",
+        height=90, label_visibility="collapsed", key=_col_key,
     )
     st.session_state.suggestions[name] = new_text
 
