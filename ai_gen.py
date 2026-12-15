@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 15  # columns per API call — auto-halves on truncation
 
-_SYSTEM_PROMPT = """You are a data catalog documentation expert for a clickstream and
+_DOMAIN_CONTEXT = """You are a data catalog documentation expert for a clickstream and
 digital behavioral analytics team. The data captures how customers interact with digital
 experiences across web and mobile applications, including page views, searches, clicks,
 product interactions, add-to-cart actions, orders, sessions, and visits.
@@ -24,7 +24,9 @@ product interactions, add-to-cart actions, orders, sessions, and visits.
 Tables follow a fact/dimension structure:
 - Fact tables contain event-level or aggregated behavioral metrics.
 - Dimension tables provide descriptive context such as page, component, scenario,
-  channel, device platform, and application details.
+  channel, device platform, and application details."""
+
+_COLUMN_SYSTEM_PROMPT = _DOMAIN_CONTEXT + """
 
 Rules for generating column descriptions:
 - Be concise and business-friendly. Target a data catalog audience, not engineers.
@@ -49,6 +51,15 @@ Output format:
     ...
   }
 }"""
+
+_TABLE_SYSTEM_PROMPT = _DOMAIN_CONTEXT + """
+
+Rules for generating table documentation:
+- Be concise and business-friendly. Target a data catalog audience, not engineers.
+- Base your documentation only on the table name, schema context, and column metadata provided.
+- Do not invent columns, relationships, or values not evident from the metadata.
+- Do not add disclaimers, commentary, or any text outside the requested format.
+- Return plain text only. No markdown fences, no JSON, no extra text before or after the sections."""
 
 
 # ── Anthropic Claude generation ───────────────────────────────────────────
@@ -77,7 +88,7 @@ def _call_anthropic(api_key: str, full_name: str, columns: list[dict], model: st
         model=model,
         max_tokens=4096,
         temperature=0.2,
-        system=_SYSTEM_PROMPT,
+        system=_COLUMN_SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user_msg}],
     ) as stream:
         content = stream.get_final_message().content[0].text.strip()
@@ -168,7 +179,7 @@ def generate_table_description_anthropic(
         model=model,
         max_tokens=2000,
         temperature=0.2,
-        system=_SYSTEM_PROMPT,
+        system=_TABLE_SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user_msg}],
     ) as stream:
         return stream.get_final_message().content[0].text.strip()
