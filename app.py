@@ -533,12 +533,13 @@ def _reset(**extra):
     for col in st.session_state.get("columns", []):
         st.session_state.pop(f"text_{col['name']}", None)
     st.session_state.pop("text_table_desc", None)
+    st.session_state.pop("ui_tables_multi", None)
     for full_name in st.session_state.get("table_descriptions", {}):
         st.session_state.pop(f"text_tabledesc_{full_name}", None)
     st.session_state.update(dict(
         columns=[], suggestions={}, table_description="",
         generated=False, gen_error=None, review_import={},
-        table_descriptions={}, table_gen_errors={}, ui_tables_multi=[],
+        table_descriptions={}, table_gen_errors={},
         table_review_import={},
         **extra
     ))
@@ -708,6 +709,7 @@ with st.sidebar:
                 except Exception as e:
                     st.session_state.gen_error = str(e)
                     st.rerun()
+                    st.stop()
 
             st.session_state.gen_error = None
             with st.spinner("Humanizing…"):
@@ -1036,7 +1038,6 @@ with import_col:
                     st.session_state.suggestions[col_name] = val
                     st.session_state[f"text_{col_name}"] = val  # keep widget in sync
             st.session_state.review_import = review_data
-            st.session_state.apply_results = {}
 
             st.success(f"✅ {approved_count} approved  •  ⛔ {rejected_count} not approved")
             st.rerun()

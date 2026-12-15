@@ -3,9 +3,6 @@
 Browse operations (catalogs, schemas, tables, columns) use the UC REST API via
 the Databricks SDK. This avoids warehouse dependency for browsing and handles
 PermissionDenied gracefully per call instead of crashing.
-
-Write operations (apply_column_comment) remain in catalog.py which uses SQL
-Statement Execution — COMMENT ON COLUMN requires a warehouse.
 """
 
 from __future__ import annotations

@@ -17,15 +17,6 @@ def _claude_settings() -> dict:
 
 _settings = _claude_settings()
 
-_warehouse = os.getenv("DATABRICKS_WAREHOUSE_ID", "").strip()
-if not _warehouse:
-    raise EnvironmentError(
-        "Missing DATABRICKS_WAREHOUSE_ID.\n"
-        "Add it to your .env file."
-    )
-
-WAREHOUSE_ID: str = _warehouse
-
 # Pre-seed values for the sidebar Connect form. Empty string = user must type them.
 DEFAULT_HOST: str = os.getenv("DATABRICKS_HOST", "").strip()
 DEFAULT_TOKEN: str = os.getenv("DATABRICKS_TOKEN", "").strip()

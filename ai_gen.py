@@ -92,16 +92,20 @@ def _call_anthropic(api_key: str, full_name: str, columns: list[dict], model: st
     except json.JSONDecodeError as e:
         logger.error("Anthropic returned non-JSON for batch ending at %s: %s",
                      columns[-1]["name"], content[:300])
-        raise RuntimeError(
+        raise _JSONParseError(
             f"Anthropic response was not valid JSON (batch ending at '{columns[-1]['name']}'): {e}"
         ) from e
+
+
+class _JSONParseError(RuntimeError):
+    """Raised when the model returns non-JSON — signals that splitting the batch may help."""
 
 
 def _call_anthropic_resilient(api_key: str, full_name: str, columns: list[dict], model: str = _ANTHROPIC_DEFAULT_MODEL) -> dict[str, str]:
     """Call Anthropic for a batch; if JSON is truncated, split in half and retry."""
     try:
         return _call_anthropic(api_key, full_name, columns, model)
-    except RuntimeError:
+    except _JSONParseError:
         if len(columns) <= 1:
             raise
         mid = len(columns) // 2
