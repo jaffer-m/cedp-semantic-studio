@@ -108,7 +108,6 @@ cp .env.example .env          # Mac / Linux
 
 | Variable | Required | Description |
 |---|---|---|
-| `DATABRICKS_WAREHOUSE_ID` | Yes | Last segment of the SQL warehouse HTTP path in Databricks UI → SQL Warehouses → Connection details |
 | `DATABRICKS_HOST` | No | Workspace URL — e.g. `https://adb-1234567890.azuredatabricks.net` (can also be typed in the UI) |
 | `DATABRICKS_TOKEN` | No | Databricks personal access token (can also be typed in the UI) |
 | `ANTHROPIC_API_KEY` | No | Anthropic API key — auto-loaded from `~/.claude/settings.json` if Claude Code is configured |

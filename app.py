@@ -975,9 +975,10 @@ st.markdown(
 
 # ── Table overview ────────────────────────────────────────────────────────
 st.markdown("<div class='overview-label'>Table Overview</div>", unsafe_allow_html=True)
+if "text_table_desc" not in st.session_state:
+    st.session_state["text_table_desc"] = st.session_state.table_description or tbl.get("comment", "")
 table_desc = st.text_area(
     "table_overview",
-    value=st.session_state.table_description or tbl.get("comment", ""),
     height=320,
     label_visibility="collapsed",
     key="text_table_desc",
